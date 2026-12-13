@@ -106,9 +106,8 @@ impl App {
             let tray = TrayIcon::new(host);
             let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
             TASKBAR_CREATED.store(taskbar_created, Ordering::Relaxed);
-            let _ = SetTimer(host, TIMER_IDLE_TRIM, 900, None);
 
-            Ok(Self {
+            let app = Self {
                 host,
                 clock,
                 settings: None,
@@ -119,7 +118,21 @@ impl App {
                 taskbar_created,
                 quitting: false,
                 instance,
-            })
+            };
+            app.schedule_idle_trim();
+            Ok(app)
+        }
+    }
+
+    fn schedule_idle_trim(&self) {
+        unsafe {
+            let _ = SetTimer(self.host, TIMER_IDLE_TRIM, 2500, None);
+        }
+    }
+
+    fn pause_idle_trim(&self) {
+        unsafe {
+            let _ = KillTimer(self.host, TIMER_IDLE_TRIM);
         }
     }
 
@@ -132,12 +145,14 @@ impl App {
     }
 
     fn show_clock(&mut self) {
+        self.pause_idle_trim();
         self.close_tray_menu(false);
         self.close_settings_internal(false);
         self.clock.show(self.dark);
     }
 
     fn open_settings(&mut self) {
+        self.pause_idle_trim();
         self.close_tray_menu(false);
         if let Some(settings) = self.settings.as_mut() {
             settings.set_state(self.config.theme, self.dark, crate::startup::is_enabled());
@@ -165,6 +180,9 @@ impl App {
         };
         settings.destroy();
         drop(settings);
+        if !self.clock.is_visible() {
+            self.schedule_idle_trim();
+        }
         if refocus_clock && self.clock.is_visible() {
             unsafe {
                 let _ = SetForegroundWindow(self.clock.hwnd);
@@ -223,6 +241,7 @@ impl App {
             return;
         }
         self.quitting = true;
+        self.pause_idle_trim();
         self.close_tray_menu(false);
         self.close_settings_internal(false);
         self.clock.force_hide();
@@ -261,6 +280,9 @@ impl App {
             }
             WM_APP_HIDE_CLOCK => {
                 self.clock.begin_hide();
+                if !self.clock.is_visible() {
+                    self.schedule_idle_trim();
+                }
                 true
             }
             WM_APP_CLOSE_SETTINGS => {
@@ -317,6 +339,7 @@ impl App {
     }
 
     fn show_tray_menu(&mut self) {
+        self.pause_idle_trim();
         self.close_tray_menu(false);
         match TrayMenuWindow::open(self.dark) {
             Ok(menu) => self.tray_menu = Some(menu),
@@ -333,8 +356,11 @@ impl App {
         };
         menu.destroy();
         drop(menu);
-        if trim && !self.clock.is_visible() && self.settings.is_none() {
-            trim_memory();
+        if !self.clock.is_visible() && self.settings.is_none() {
+            self.schedule_idle_trim();
+            if trim {
+                trim_memory();
+            }
         }
     }
 }
@@ -403,8 +429,8 @@ unsafe extern "system" fn host_proc(
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_IDLE_TRIM => {
-            let _ = KillTimer(hwnd, TIMER_IDLE_TRIM);
             trim_memory();
+            let _ = SetTimer(hwnd, TIMER_IDLE_TRIM, 2500, None);
             LRESULT(0)
         }
         WM_QUERYENDSESSION => LRESULT(1),
