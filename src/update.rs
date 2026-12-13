@@ -11,35 +11,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const ASSET_NAME: &str = "Time.exe";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Official GitHub first, then the same two acceleration front-ends used by NPS.
-const CHECK_SCRIPT: &str = r#"
-$ProgressPreference='SilentlyContinue'
-$curl=Join-Path $env:SystemRoot 'System32\curl.exe'
-if(-not (Test-Path -LiteralPath $curl)){ $curl='curl.exe' }
-$urls=@(
-  'https://api.github.com/repos/ZZJ-jack/Time/releases/latest',
-  'https://edgeone.gh-proxy.org/https://api.github.com/repos/ZZJ-jack/Time/releases/latest',
-  'https://gh-proxy.org/https://api.github.com/repos/ZZJ-jack/Time/releases/latest'
-)
-$r=$null
-foreach($u in $urls){
-  try {
-    $raw=& $curl --ssl-no-revoke -sS -L -m 20 -H 'User-Agent: Time-Updater' -H 'Accept: application/vnd.github+json' $u 2>$null
-    $code=$LASTEXITCODE
-    if($code -eq 0){
-      $json=($raw -join "`n")
-      $candidate=$json | ConvertFrom-Json
-      if($candidate.tag_name){ $r=$candidate; break }
-    }
-  } catch { }
-}
-if(-not $r){ exit 1 }
-$a=@($r.assets) | Where-Object { $_.name -eq 'Time.exe' } | Select-Object -First 1
-if(-not $a){ $a=@($r.assets) | Where-Object { $_.name -like '*.exe' } | Select-Object -First 1 }
-if(-not $a){ exit 1 }
-[pscustomobject]@{version=$r.tag_name;url=$a.browser_download_url} | ConvertTo-Json -Compress
-"#;
-
 const INSTALL_SCRIPT: &str = r#"
 $ErrorActionPreference='Stop'
 $target='__TARGET__'
@@ -125,49 +96,87 @@ pub fn start_check(host: HWND) -> Receiver<UpdateStatus> {
 }
 
 fn check_blocking() -> UpdateStatus {
-    let encoded = base64_utf16le(CHECK_SCRIPT);
-    let output = match Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-EncodedCommand",
-            &encoded,
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-    {
-        Ok(output) => output,
-        Err(error) => return UpdateStatus::Error(format!("无法启动 PowerShell：{error}")),
-    };
-    if !output.status.success() {
-        let error = String::from_utf8_lossy(&output.stderr);
-        let detail = error.trim().lines().last().unwrap_or("").chars().take(120).collect::<String>();
-        return UpdateStatus::Error(if detail.is_empty() {
-            "无法访问 GitHub Releases".to_string()
+    let curl = curl_path();
+    let mut last_error = String::new();
+    for url in [
+        "https://api.github.com/repos/ZZJ-jack/Time/releases/latest",
+        "https://edgeone.gh-proxy.org/https://api.github.com/repos/ZZJ-jack/Time/releases/latest",
+        "https://gh-proxy.org/https://api.github.com/repos/ZZJ-jack/Time/releases/latest",
+    ] {
+        let output = match Command::new(&curl)
+            .args([
+                "--ssl-no-revoke",
+                "-fsSL",
+                "--connect-timeout",
+                "8",
+                "-m",
+                "20",
+                "-H",
+                "User-Agent: Time-Updater",
+                "-H",
+                "Accept: application/vnd.github+json",
+                url,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+        {
+            Ok(output) => output,
+            Err(error) => {
+                last_error = format!("curl: {error}");
+                continue;
+            }
+        };
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            last_error = stderr
+                .trim()
+                .lines()
+                .last()
+                .unwrap_or("网络不可用")
+                .to_string();
+            crate::app::debug_log(&format!("update curl {} failed: {last_error}", output.status));
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let Some(tag) = json_string(&text, "tag_name") else {
+            last_error = "发布页没有可识别的版本".to_string();
+            continue;
+        };
+        let Some(url) = json_string(&text, "browser_download_url") else {
+            last_error = "发布页没有可用的安装包".to_string();
+            continue;
+        };
+        if url.is_empty() || !url.starts_with("https://github.com/") {
+            last_error = "安装包地址无效".to_string();
+            continue;
+        }
+        let latest = tag.trim().trim_start_matches('v').to_string();
+        return if is_newer(&latest, CURRENT_VERSION) {
+            UpdateStatus::Available { latest, url }
         } else {
-            format!("无法访问 GitHub Releases（{detail}）")
-        });
+            UpdateStatus::UpToDate
+        };
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let Some(tag) = json_string(&text, "version") else {
-        return UpdateStatus::Error("发布页没有可识别的版本".to_string());
-    };
-    let Some(url) = json_string(&text, "url") else {
-        return UpdateStatus::Error("发布页没有可用的安装包".to_string());
-    };
-    if url.is_empty() || !url.starts_with("https://github.com/") {
-        return UpdateStatus::Error("安装包地址无效".to_string());
-    }
-    let latest = tag.trim().trim_start_matches('v').to_string();
-    if is_newer(&latest, CURRENT_VERSION) {
-        UpdateStatus::Available { latest, url }
+    UpdateStatus::Error(if last_error.is_empty() {
+        "无法访问 GitHub Releases".to_string()
     } else {
-        UpdateStatus::UpToDate
+        format!("无法访问 GitHub Releases（{last_error}）")
+    })
+}
+
+fn curl_path() -> std::path::PathBuf {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let candidate = std::path::PathBuf::from(root)
+            .join("System32")
+            .join("curl.exe");
+        if candidate.exists() {
+            return candidate;
+        }
     }
+    std::path::PathBuf::from("curl.exe")
 }
 
 fn json_string(source: &str, key: &str) -> Option<String> {
