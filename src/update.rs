@@ -14,7 +14,8 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Official GitHub first, then the same two acceleration front-ends used by NPS.
 const CHECK_SCRIPT: &str = r#"
 $ProgressPreference='SilentlyContinue'
-[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+$curl=Join-Path $env:SystemRoot 'System32\curl.exe'
+if(-not (Test-Path -LiteralPath $curl)){ $curl='curl.exe' }
 $urls=@(
   'https://api.github.com/repos/ZZJ-jack/Time/releases/latest',
   'https://edgeone.gh-proxy.org/https://api.github.com/repos/ZZJ-jack/Time/releases/latest',
@@ -23,8 +24,13 @@ $urls=@(
 $r=$null
 foreach($u in $urls){
   try {
-    $r=Invoke-RestMethod -TimeoutSec 12 -Headers @{'User-Agent'='Time-Updater';'Accept'='application/vnd.github+json'} -Uri $u
-    if($r.tag_name){ break }
+    $raw=& $curl --ssl-no-revoke -sS -L -m 20 -H 'User-Agent: Time-Updater' -H 'Accept: application/vnd.github+json' $u 2>$null
+    $code=$LASTEXITCODE
+    if($code -eq 0){
+      $json=($raw -join "`n")
+      $candidate=$json | ConvertFrom-Json
+      if($candidate.tag_name){ $r=$candidate; break }
+    }
   } catch { }
 }
 if(-not $r){ exit 1 }
@@ -36,21 +42,26 @@ if(-not $a){ exit 1 }
 
 const INSTALL_SCRIPT: &str = r#"
 $ErrorActionPreference='Stop'
-[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
 $target='__TARGET__'
 $url='__URL__'
 $dir=Split-Path -Parent $target
 $pending=Join-Path $dir ('.time-update-' + [guid]::NewGuid().ToString('N') + '.tmp')
+$curl=Join-Path $env:SystemRoot 'System32\curl.exe'
+if(-not (Test-Path -LiteralPath $curl)){ $curl='curl.exe' }
 $urls=@($url,'https://edgeone.gh-proxy.org/' + $url,'https://gh-proxy.org/' + $url)
 $ok=$false
 foreach($u in $urls){
-  try {
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 45 -Uri $u -OutFile $pending
-    if((Test-Path -LiteralPath $pending) -and (Get-Item -LiteralPath $pending).Length -gt 100000){ $ok=$true; break }
-  } catch { }
   if(Test-Path -LiteralPath $pending){ Remove-Item -LiteralPath $pending -Force }
+  & $curl --ssl-no-revoke -sS -L -m 300 --retry 2 --retry-delay 1 -o $pending $u 2>$null
+  if($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $pending) -and (Get-Item -LiteralPath $pending).Length -gt 100000){
+    $ok=$true
+    break
+  }
 }
-if(-not $ok){ exit 1 }
+if(-not $ok){
+  if(Test-Path -LiteralPath $pending){ Remove-Item -LiteralPath $pending -Force }
+  exit 1
+}
 for($i=0;$i -lt 120;$i++){
   try {
     Move-Item -LiteralPath $pending -Destination $target -Force -ErrorAction Stop
