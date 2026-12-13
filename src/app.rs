@@ -263,9 +263,6 @@ impl App {
     }
 
     fn handle_action(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
-        if message != WM_APP_TRAY && message != WM_APP_REFRESH_THEME {
-            crate::app::debug_log(&format!("action {message:#x} wp={} lp={}", wparam.0, lparam.0));
-        }
         match message {
             WM_APP_TRAY => {
                 self.handle_tray_event((lparam.0 & 0xFFFF) as usize);
@@ -375,9 +372,7 @@ impl App {
         }
     }
 
-    fn handle_tray_event(&mut self, event: usize) {
-        crate::app::debug_log(&format!("tray event {event:#x}"));
-        match event {
+    fn handle_tray_event(&mut self, event: usize) {        match event {
             WM_LBUTTONUP_RAW | WM_LBUTTONDBLCLK_RAW | NIN_SELECT_RAW | NIN_KEYSELECT_RAW => {
                 self.show_clock();
             }
@@ -393,10 +388,7 @@ impl App {
         self.close_tray_menu(false);
         match TrayMenuWindow::open(self.dark) {
             Ok(menu) => self.tray_menu = Some(menu),
-            Err(error) => {
-                crate::app::debug_log(&format!("menu open failed: {error}"));
-                self.open_settings();
-            }
+            Err(_) => self.open_settings(),
         }
     }
 
@@ -597,20 +589,5 @@ pub fn show_error(message: &str) {
         let text = HSTRING::from(message);
         let caption = HSTRING::from("Time");
         let _ = MessageBoxW(HWND::default(), &text, &caption, MB_OK | MB_ICONERROR);
-    }
-}
-
-pub fn debug_log(message: &str) {
-    if std::env::var_os("TIME_DEBUG").is_none() {
-        return;
-    }
-    use std::io::Write;
-    let path = std::env::temp_dir().join("Time-debug.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "{message}");
     }
 }

@@ -197,9 +197,7 @@ impl ClockWindow {
         }
     }
 
-    pub fn show(&mut self, dark: bool) {
-        crate::app::debug_log("clock.show");
-        unsafe {
+    pub fn show(&mut self, dark: bool) {        unsafe {
             if !self.visible {
                 let monitor = monitor_under_cursor();
                 let mut info = MONITORINFO {
@@ -491,9 +489,7 @@ impl ClockWindow {
     }
 
     fn finish_exit(&mut self) {
-        self.remove_keyboard_hook();
-        crate::app::debug_log("clock.finish_exit");
-        unsafe {
+        self.remove_keyboard_hook();        unsafe {
             let _ = KillTimer(self.hwnd, TIMER_SECOND);
             let _ = KillTimer(self.hwnd, TIMER_FRAME);
             let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -828,16 +824,12 @@ unsafe extern "system" fn clock_proc(
             crate::app::with_app(|app| app.clock.on_mouse_leave());
             LRESULT(0)
         }
-        WM_KEYDOWN => {
-            crate::app::debug_log(&format!("clock WM_KEYDOWN {:#x}", wparam.0));
-            if wparam.0 == 0x1B && std::env::var_os("TIME_IGNORE_ESC").is_none() {
+        WM_KEYDOWN => {            if wparam.0 == 0x1B {
                 crate::app::request_hide_clock();
             }
             LRESULT(0)
         }
-        WM_CLOSE => {
-            crate::app::debug_log("clock WM_CLOSE");
-            crate::app::request_hide_clock();
+        WM_CLOSE => {            crate::app::request_hide_clock();
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
@@ -921,7 +913,6 @@ unsafe extern "system" fn keyboard_hook_proc(
         let key = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         if key.vkCode == 0x1B && !escape_modifiers_down() && crate::app::global_escape_allowed() {
             crate::app::request_hide_clock();
-            return LRESULT(1);
         }
     }
     CallNextHookEx(None, code, wparam, lparam)

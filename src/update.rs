@@ -143,7 +143,7 @@ $anim.Add_Tick({
 })
 
 $poll=New-Object System.Windows.Forms.Timer
-$poll.Interval=250
+$poll.Interval=500
 $poll.Add_Tick({
     if($script:state -eq 'download'){
         if($null -ne $script:download -and $script:download.HasExited){
@@ -401,9 +401,7 @@ fn check_blocking() -> UpdateStatus {
                 .lines()
                 .last()
                 .unwrap_or("网络不可用")
-                .to_string();
-            crate::app::debug_log(&format!("update curl {} failed: {last_error}", output.status));
-            continue;
+                .to_string();            continue;
         }
         let text = String::from_utf8_lossy(&output.stdout);
         let Some(tag) = json_string(&text, "tag_name") else {
