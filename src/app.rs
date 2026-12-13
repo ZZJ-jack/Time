@@ -1,0 +1,456 @@
+use std::cell::RefCell;
+use std::mem::size_of;
+
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{
+    GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM, ERROR_ALREADY_EXISTS,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, KillTimer, LoadCursorW,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SetForegroundWindow, SetTimer, IDC_ARROW, MB_ICONERROR, MB_OK, WM_CLOSE, WM_DESTROY,
+    WM_ENDSESSION, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+
+use crate::clock::ClockWindow;
+use crate::config::{resolve_dark, Config, ThemeMode};
+use crate::gfx::trim_memory;
+use crate::settings::SettingsWindow;
+use crate::tray::TrayIcon;
+
+pub const WM_APP_TRAY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
+pub const WM_APP_ACTIVATE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
+pub const WM_APP_SHOW_CLOCK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 10;
+pub const WM_APP_SHOW_SETTINGS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 11;
+pub const WM_APP_HIDE_CLOCK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 12;
+pub const WM_APP_CLOSE_SETTINGS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 13;
+pub const WM_APP_QUIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 14;
+pub const WM_APP_SET_THEME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 15;
+pub const WM_APP_TOGGLE_AUTOSTART: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 16;
+pub const WM_APP_REFRESH_THEME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 17;
+
+const HOST_CLASS: PCWSTR = w!("Time.Host");
+const TIMER_IDLE_TRIM: usize = 91;
+const WM_LBUTTONUP_RAW: usize = 0x0202;
+const WM_LBUTTONDBLCLK_RAW: usize = 0x0203;
+const WM_RBUTTONUP_RAW: usize = 0x0205;
+const WM_CONTEXTMENU_RAW: usize = 0x007B;
+const NIN_SELECT_RAW: usize = 0x0400;
+const NIN_KEYSELECT_RAW: usize = 0x0401;
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct LaunchArgs {
+    pub show_clock: bool,
+    pub show_settings: bool,
+    pub theme_override: Option<ThemeMode>,
+}
+
+pub struct App {
+    pub host: HWND,
+    pub clock: ClockWindow,
+    pub settings: Option<SettingsWindow>,
+    config: Config,
+    dark: bool,
+    tray: TrayIcon,
+    taskbar_created: u32,
+    quitting: bool,
+    instance: HINSTANCE,
+}
+
+impl App {
+    pub fn new(args: LaunchArgs) -> Result<Self, String> {
+        unsafe {
+            let hinst = GetModuleHandleW(None).map_err(|error| error.to_string())?;
+            let instance = HINSTANCE(hinst.0);
+            register_host_class(instance)?;
+            let host = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                HOST_CLASS,
+                w!("Time Host"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                instance,
+                None,
+            )
+            .map_err(|error| format!("Create host window: {error}"))?;
+
+            let mut config = Config::load();
+            if let Some(mode) = args.theme_override {
+                config.theme = mode;
+            }
+            let dark = resolve_dark(config.theme);
+            crate::startup::refresh_if_enabled();
+
+            let clock = ClockWindow::create(instance)?;
+            let tray = TrayIcon::new(host);
+            let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
+            let _ = SetTimer(host, TIMER_IDLE_TRIM, 900, None);
+
+            Ok(Self {
+                host,
+                clock,
+                settings: None,
+                config,
+                dark,
+                tray,
+                taskbar_created,
+                quitting: false,
+                instance,
+            })
+        }
+    }
+
+    pub fn apply_launch_args(&mut self, args: LaunchArgs) {
+        if args.show_settings {
+            self.open_settings();
+        } else if args.show_clock {
+            self.show_clock();
+        }
+    }
+
+    fn show_clock(&mut self) {
+        self.close_settings_internal(false);
+        self.clock.show(self.dark);
+    }
+
+    fn open_settings(&mut self) {
+        if let Some(settings) = self.settings.as_mut() {
+            settings.set_state(self.config.theme, self.dark, crate::startup::is_enabled());
+            unsafe {
+                let _ = SetForegroundWindow(settings.hwnd);
+                let _ = SetFocus(settings.hwnd);
+            }
+            return;
+        }
+
+        match SettingsWindow::open(
+            self.instance,
+            self.config.theme,
+            self.dark,
+            crate::startup::is_enabled(),
+        ) {
+            Ok(settings) => self.settings = Some(settings),
+            Err(error) => show_error(&error),
+        }
+    }
+
+    fn close_settings_internal(&mut self, refocus_clock: bool) {
+        let Some(mut settings) = self.settings.take() else {
+            return;
+        };
+        settings.destroy();
+        drop(settings);
+        if refocus_clock && self.clock.is_visible() {
+            unsafe {
+                let _ = SetForegroundWindow(self.clock.hwnd);
+                let _ = SetFocus(self.clock.hwnd);
+            }
+        } else if !self.clock.is_visible() {
+            trim_memory();
+        }
+    }
+
+    fn apply_theme(&mut self, mode: ThemeMode, persist: bool) {
+        self.config.theme = mode;
+        if persist {
+            let _ = self.config.save();
+        }
+        let dark = resolve_dark(mode);
+        if dark != self.dark {
+            self.dark = dark;
+            self.clock.set_dark(dark);
+        }
+        if let Some(settings) = self.settings.as_mut() {
+            settings.set_state(mode, dark, crate::startup::is_enabled());
+        }
+    }
+
+    fn toggle_autostart(&mut self) {
+        let target = !crate::startup::is_enabled();
+        if let Err(error) = crate::startup::set_enabled(target) {
+            show_error(&error);
+        }
+        if let Some(settings) = self.settings.as_mut() {
+            settings.set_state(
+                self.config.theme,
+                self.dark,
+                crate::startup::is_enabled(),
+            );
+        }
+    }
+
+    fn refresh_system_theme(&mut self) {
+        if self.config.theme != ThemeMode::System {
+            return;
+        }
+        let dark = resolve_dark(ThemeMode::System);
+        if dark != self.dark {
+            self.dark = dark;
+            self.clock.set_dark(dark);
+            if let Some(settings) = self.settings.as_mut() {
+                settings.set_state(ThemeMode::System, dark, crate::startup::is_enabled());
+            }
+        }
+    }
+
+    fn quit(&mut self) {
+        if self.quitting {
+            return;
+        }
+        self.quitting = true;
+        self.close_settings_internal(false);
+        self.clock.force_hide();
+        self.clock.destroy();
+        self.tray.remove();
+        unsafe {
+            let _ = DestroyWindow(self.host);
+            PostQuitMessage(0);
+        }
+    }
+
+    fn handle_action(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+        if message != WM_APP_TRAY && message != WM_APP_REFRESH_THEME {
+            crate::app::debug_log(&format!("action {message:#x} wp={} lp={}", wparam.0, lparam.0));
+        }
+        match message {
+            WM_APP_TRAY => {
+                let event = (lparam.0 & 0xFFFF) as usize;
+                match event {
+                    WM_LBUTTONUP_RAW | WM_LBUTTONDBLCLK_RAW | NIN_SELECT_RAW | NIN_KEYSELECT_RAW => {
+                        self.show_clock();
+                    }
+                    WM_RBUTTONUP_RAW | WM_CONTEXTMENU_RAW => {
+                        self.open_settings();
+                    }
+                    _ => {}
+                }
+                true
+            }
+            WM_APP_ACTIVATE => {
+                if wparam.0 != 0 {
+                    self.open_settings();
+                } else {
+                    self.show_clock();
+                }
+                true
+            }
+            WM_APP_SHOW_CLOCK => {
+                self.show_clock();
+                true
+            }
+            WM_APP_SHOW_SETTINGS => {
+                self.open_settings();
+                true
+            }
+            WM_APP_HIDE_CLOCK => {
+                self.clock.begin_hide();
+                true
+            }
+            WM_APP_CLOSE_SETTINGS => {
+                self.close_settings_internal(true);
+                true
+            }
+            WM_APP_QUIT => {
+                self.quit();
+                true
+            }
+            WM_APP_SET_THEME => {
+                if let Some(mode) = ThemeMode::from_index(wparam.0) {
+                    self.apply_theme(mode, true);
+                }
+                true
+            }
+            WM_APP_TOGGLE_AUTOSTART => {
+                self.toggle_autostart();
+                true
+            }
+            WM_APP_REFRESH_THEME => {
+                self.refresh_system_theme();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if self.settings.is_some() {
+            self.close_settings_internal(false);
+        }
+        if self.clock.is_visible() {
+            self.clock.force_hide();
+        }
+        self.clock.destroy();
+        self.tray.remove();
+        if !self.quitting {
+            unsafe {
+                let _ = DestroyWindow(self.host);
+            }
+        }
+    }
+}
+
+fn register_host_class(instance: HINSTANCE) -> Result<(), String> {
+    unsafe {
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(host_proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: HOST_CLASS,
+            ..Default::default()
+        };
+        if RegisterClassExW(&class) == 0 {
+            // Class is already registered in the same process; not an error.
+        }
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn host_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CLOSE => {
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_IDLE_TRIM => {
+            let _ = KillTimer(hwnd, TIMER_IDLE_TRIM);
+            trim_memory();
+            LRESULT(0)
+        }
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub fn install(app: App) {
+    APP.with(|slot| {
+        *slot.borrow_mut() = Some(app);
+    });
+}
+
+pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|slot| {
+        let mut borrowed = slot.try_borrow_mut().ok()?;
+        borrowed.as_mut().map(f)
+    })
+}
+
+pub fn take() {
+    APP.with(|slot| {
+        let _ = slot.borrow_mut().take();
+    });
+}
+
+pub fn request_hide_clock() {
+    if let Some(host) = with_app(|app| app.host) {
+        unsafe {
+            let _ = PostMessageW(host, WM_APP_HIDE_CLOCK, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Intercept app-level messages before they reach DefWindowProc. Returns true when consumed.
+pub fn process_message(message: &windows::Win32::UI::WindowsAndMessaging::MSG) -> bool {
+    APP.with(|slot| {
+        let Ok(mut borrowed) = slot.try_borrow_mut() else {
+            return false;
+        };
+        let Some(app) = borrowed.as_mut() else {
+            return false;
+        };
+        if message.hwnd != app.host {
+            return false;
+        }
+        if app.taskbar_created != 0 && message.message == app.taskbar_created {
+            app.tray.recreate();
+            return true;
+        }
+        app.handle_action(message.message, message.wParam, message.lParam)
+    })
+}
+
+pub fn existing_instance() -> Option<HWND> {
+    unsafe { FindWindowW(HOST_CLASS, PCWSTR::null()).ok() }
+}
+
+pub fn activate_existing(show_settings: bool) {
+    if let Some(hwnd) = existing_instance() {
+        unsafe {
+            let _ = PostMessageW(
+                hwnd,
+                WM_APP_ACTIVATE,
+                WPARAM(show_settings as usize),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+pub struct SingleInstance {
+    _handle: windows::Win32::Foundation::HANDLE,
+}
+
+pub fn acquire_single_instance() -> (Option<SingleInstance>, bool) {
+    unsafe {
+        let name = HSTRING::from("Local\\Time.SingleInstance");
+        match CreateMutexW(None, false, &name) {
+            Ok(handle) => {
+                let already = GetLastError() == ERROR_ALREADY_EXISTS;
+                (Some(SingleInstance { _handle: handle }), already)
+            }
+            Err(_) => (None, false),
+        }
+    }
+}
+
+pub fn show_error(message: &str) {
+    unsafe {
+        let text = HSTRING::from(message);
+        let caption = HSTRING::from("Time");
+        let _ = MessageBoxW(HWND::default(), &text, &caption, MB_OK | MB_ICONERROR);
+    }
+}
+
+pub fn debug_log(message: &str) {
+    if std::env::var_os("TIME_DEBUG").is_none() {
+        return;
+    }
+    use std::io::Write;
+    let path = std::env::temp_dir().join("Time-debug.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{message}");
+    }
+}

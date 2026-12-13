@@ -1,0 +1,7 @@
+/target
+/publish
+/brand/out
+/.chrome-*
+/.workbuddy/
+*.pdb
+*.zip

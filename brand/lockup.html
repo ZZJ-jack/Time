@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Time lockup</title>
+<style>
+  html, body {
+    margin: 0;
+    width: 1600px;
+    height: 560px;
+    overflow: hidden;
+    background: transparent;
+  }
+  .stage {
+    width: 1600px;
+    height: 560px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 64px;
+    font-family: "Arial Black", "Segoe UI Black", "Arial Bold", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mark {
+    width: 248px;
+    height: 248px;
+    flex: 0 0 auto;
+    border-radius: 24%;
+    overflow: hidden;
+    filter: drop-shadow(0 50px 80px rgba(15,16,18,.18));
+  }
+  .mark svg { display: block; width: 100%; height: 100%; }
+  .word {
+    display: flex;
+    align-items: baseline;
+    font-size: 250px;
+    font-weight: 900;
+    line-height: .78;
+    letter-spacing: -.075em;
+    color: #18191B;
+    white-space: nowrap;
+  }
+  .dot {
+    width: .085em;
+    height: .085em;
+    border-radius: 50%;
+    background: #FF5A36;
+    margin-left: .055em;
+    transform: translateY(-.012em);
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="mark">
+    <svg viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+      <rect width="256" height="256" rx="58" fill="#18191B"/>
+      <rect x="52" y="53" width="40" height="150" rx="13" fill="#F2F3F5"/>
+      <rect x="108" y="53" width="40" height="150" rx="13" fill="#F2F3F5"/>
+      <rect x="164" y="53" width="40" height="150" rx="13" fill="#FF5A36"/>
+    </svg>
+  </div>
+  <div class="word">Time<span class="dot"></span></div>
+</div>
+</body>
+</html>
