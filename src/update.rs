@@ -125,27 +125,32 @@ pub fn start_check(host: HWND) -> Receiver<UpdateStatus> {
 }
 
 fn check_blocking() -> UpdateStatus {
+    let encoded = base64_utf16le(CHECK_SCRIPT);
     let output = match Command::new("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
             "-ExecutionPolicy",
             "Bypass",
-            "-Command",
-            CHECK_SCRIPT,
+            "-EncodedCommand",
+            &encoded,
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .output()
     {
         Ok(output) => output,
         Err(error) => return UpdateStatus::Error(format!("无法启动 PowerShell：{error}")),
     };
     if !output.status.success() {
-        return UpdateStatus::Error("无法访问 GitHub Releases".to_string());
+        let error = String::from_utf8_lossy(&output.stderr);
+        let detail = error.trim().lines().last().unwrap_or("").chars().take(120).collect::<String>();
+        return UpdateStatus::Error(if detail.is_empty() {
+            "无法访问 GitHub Releases".to_string()
+        } else {
+            format!("无法访问 GitHub Releases（{detail}）")
+        });
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let Some(tag) = json_string(&text, "version") else {
@@ -212,8 +217,6 @@ pub fn launch_installer(url: &str) -> Result<(), String> {
         .args([
             "-NoProfile",
             "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
             "-ExecutionPolicy",
             "Bypass",
             "-EncodedCommand",
