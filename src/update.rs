@@ -8,9 +8,58 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use crate::app::WM_APP_UPDATE_CHECKED;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const REPO: &str = "ZZJ-jack/Time";
 const ASSET_NAME: &str = "Time.exe";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Official GitHub first, then the same two acceleration front-ends used by NPS.
+const CHECK_SCRIPT: &str = r#"
+$ProgressPreference='SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+$urls=@(
+  'https://api.github.com/repos/ZZJ-jack/Time/releases/latest',
+  'https://edgeone.gh-proxy.org/https://api.github.com/repos/ZZJ-jack/Time/releases/latest',
+  'https://gh-proxy.org/https://api.github.com/repos/ZZJ-jack/Time/releases/latest'
+)
+$r=$null
+foreach($u in $urls){
+  try {
+    $r=Invoke-RestMethod -TimeoutSec 12 -Headers @{'User-Agent'='Time-Updater';'Accept'='application/vnd.github+json'} -Uri $u
+    if($r.tag_name){ break }
+  } catch { }
+}
+if(-not $r){ exit 1 }
+$a=@($r.assets) | Where-Object { $_.name -eq 'Time.exe' } | Select-Object -First 1
+if(-not $a){ $a=@($r.assets) | Where-Object { $_.name -like '*.exe' } | Select-Object -First 1 }
+if(-not $a){ exit 1 }
+[pscustomobject]@{version=$r.tag_name;url=$a.browser_download_url} | ConvertTo-Json -Compress
+"#;
+
+const INSTALL_SCRIPT: &str = r#"
+$ErrorActionPreference='Stop'
+[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+$target='__TARGET__'
+$url='__URL__'
+$dir=Split-Path -Parent $target
+$pending=Join-Path $dir ('.time-update-' + [guid]::NewGuid().ToString('N') + '.tmp')
+$urls=@($url,'https://edgeone.gh-proxy.org/' + $url,'https://gh-proxy.org/' + $url)
+$ok=$false
+foreach($u in $urls){
+  try {
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 45 -Uri $u -OutFile $pending
+    if((Test-Path -LiteralPath $pending) -and (Get-Item -LiteralPath $pending).Length -gt 100000){ $ok=$true; break }
+  } catch { }
+  if(Test-Path -LiteralPath $pending){ Remove-Item -LiteralPath $pending -Force }
+}
+if(-not $ok){ exit 1 }
+for($i=0;$i -lt 120;$i++){
+  try {
+    Move-Item -LiteralPath $pending -Destination $target -Force -ErrorAction Stop
+    break
+  } catch { Start-Sleep -Milliseconds 500 }
+}
+if(Test-Path -LiteralPath $pending){ exit 1 }
+Start-Process -FilePath $target -WorkingDirectory $dir
+"#;
 
 #[derive(Clone, Debug)]
 pub enum UpdateStatus {
@@ -65,17 +114,6 @@ pub fn start_check(host: HWND) -> Receiver<UpdateStatus> {
 }
 
 fn check_blocking() -> UpdateStatus {
-    let script = format!(
-        "$ProgressPreference='SilentlyContinue'; \
-         [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
-         $r=Invoke-RestMethod -TimeoutSec 20 \
-           -Headers @{{'User-Agent'='Time-Updater';'Accept'='application/vnd.github+json'}} \
-           -Uri 'https://api.github.com/repos/{REPO}/releases/latest'; \
-         $a=@($r.assets) | Where-Object {{ $_.name -eq '{ASSET_NAME}' }} | Select-Object -First 1; \
-         if(-not $a){{$a=@($r.assets) | Where-Object {{ $_.name -like '*.exe' }} | Select-Object -First 1}}; \
-         [pscustomobject]@{{version=$r.tag_name;url=$a.browser_download_url}} | ConvertTo-Json -Compress"
-    );
-
     let output = match Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -85,7 +123,7 @@ fn check_blocking() -> UpdateStatus {
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            &script,
+            CHECK_SCRIPT,
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .stdout(Stdio::piped())
@@ -150,24 +188,14 @@ fn is_newer(latest: &str, current: &str) -> bool {
     latest > current
 }
 
-/// Hand the download/replace/restart to a hidden PowerShell helper. The app exits
-/// immediately after this returns so the executable can be replaced.
+/// Download, replace and restart through a hidden helper. The helper tries the
+/// official release URL followed by the two NPS-style acceleration mirrors.
 pub fn launch_installer(url: &str) -> Result<(), String> {
     let target = std::env::current_exe().map_err(|error| format!("无法定位当前程序：{error}"))?;
     let target = target.to_string_lossy().to_string();
-    let script = format!(
-        "$ErrorActionPreference='Stop'; \
-         [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
-         $target='{}'; $url='{}'; \
-         $dir=Split-Path -Parent $target; \
-         $pending=Join-Path $dir ('.time-update-' + [guid]::NewGuid().ToString('N') + '.tmp'); \
-         Invoke-WebRequest -UseBasicParsing -TimeoutSec 900 -Uri $url -OutFile $pending; \
-         for($i=0;$i -lt 120;$i++){{ try {{ Move-Item -LiteralPath $pending -Destination $target -Force -ErrorAction Stop; break }} catch {{ Start-Sleep -Milliseconds 500 }} }}; \
-         if(Test-Path -LiteralPath $pending){{ exit 1 }}; \
-         Start-Process -FilePath $target -WorkingDirectory $dir",
-        ps_literal(&target),
-        ps_literal(url)
-    );
+    let script = INSTALL_SCRIPT
+        .replace("__TARGET__", &ps_literal(&target))
+        .replace("__URL__", &ps_literal(url));
     let encoded = base64_utf16le(&script);
     Command::new("powershell.exe")
         .args([

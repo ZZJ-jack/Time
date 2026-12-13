@@ -77,6 +77,7 @@ theme=system
 设置窗口底部内置「软件更新」：
 
 - 点击「检查更新」会通过 GitHub Releases API 获取最新版本。
+- 检查与下载都优先官方 GitHub，超时后自动切换 `edgeone.gh-proxy.org` / `gh-proxy.org` 加速镜像。
 - 有新版时按钮变为「一键更新」；点击后由隐藏的 PowerShell 辅助进程下载 `Time.exe`、替换当前程序并自动重启。
 - 没有新版时显示当前版本已是最新。
 - 更新只接受 `github.com` 的发布资源地址，下载失败会保留旧版本，不会破坏当前可执行文件。
