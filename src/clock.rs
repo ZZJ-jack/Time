@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, KillTimer, LoadCursorW,
     PostMessageW, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos,
@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::app::WM_APP_REFRESH_THEME;
-use crate::gfx::{rgb, trim_memory, Canvas, Color, Rect};
+use crate::gfx::{rgb, trim_memory, window_dpi, Canvas, Color, Rect};
 
 pub const CLASS_NAME: windows::core::PCWSTR = w!("Time.Clock");
 const TIMER_SECOND: usize = 11;
@@ -281,10 +281,61 @@ impl ClockWindow {
         self.visible
     }
 
-    pub fn on_mouse_move(&mut self, _px: i32, _py: i32) {}
+    pub fn on_mouse_move(&mut self, px: i32, py: i32) {
+        if !self.visible {
+            return;
+        }
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        let (width, height) = surface.canvas.size();
+        let dpi = window_dpi(self.hwnd).max(96.0);
+        let x = px as f32 * 96.0 / dpi;
+        let y = py as f32 * 96.0 / dpi;
+        let side = card_side(width, height);
+        let gap = side * 0.165;
+        let total = side * 3.0 + gap * 2.0;
+        let left = (width - total) * 0.5;
+        let top = (height - side) * 0.5;
+
+        let hovered = if y >= top && y <= top + side {
+            let mut found = None;
+            for index in 0..3 {
+                let card_x = left + index as f32 * (side + gap);
+                if x >= card_x && x <= card_x + side {
+                    found = Some(index);
+                    break;
+                }
+            }
+            found
+        } else {
+            None
+        };
+
+        if !self.mouse_tracking {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut track);
+            }
+            self.mouse_tracking = true;
+        }
+
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            self.schedule_frame();
+        }
+    }
 
     pub fn on_mouse_leave(&mut self) {
         self.mouse_tracking = false;
+        if self.hovered.take().is_some() {
+            self.schedule_frame();
+        }
     }
 
     fn update_hover(&mut self, now: Instant) {
@@ -400,6 +451,7 @@ impl ClockWindow {
             self.entered_at = None;
             self.tick = None;
             self.theme_anim = None;
+            trim_memory();
         }
     }
 
@@ -627,9 +679,10 @@ impl ClockWindow {
         }
 
         let _ = surface.canvas.end();
-        // The Direct2D/DWM surface keeps a large shared working set alive.
-        // With a static clock we can return it immediately after each paint.
-        trim_memory();
+        if !self.animations_active() {
+            // Return the Direct2D/DWM shared pages once the clock is still again.
+            trim_memory();
+        }
     }
 
     fn show_second_timer(&mut self) {
