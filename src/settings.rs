@@ -408,7 +408,11 @@ impl SettingsWindow {
             palette.text,
         );
         surface.canvas.draw_text(
-            "登录 Windows 后静默驻留托盘（默认关闭）",
+            if autostart {
+                "已随 Windows 自动启动"
+            } else {
+                "登录 Windows 后静默驻留托盘"
+            },
             &surface.row_sub,
             Rect::new(row.x + 18.0, row.y + 34.0, 280.0, 20.0),
             palette.muted,
@@ -499,7 +503,7 @@ fn draw_logo(canvas: &Canvas, rect: Rect, _palette: Palette) {
 
 fn draw_switch(canvas: &Canvas, rect: Rect, on: bool, hot: bool, palette: &Palette) {
     let track = if on {
-        palette.accent
+        rgb(0xFF5A36)
     } else if hot {
         palette.divider
     } else {
@@ -512,7 +516,8 @@ fn draw_switch(canvas: &Canvas, rect: Rect, on: bool, hot: bool, palette: &Palet
     } else {
         rect.x + 3.0
     };
-    canvas.fill_circle(x + knob * 0.5, rect.y + rect.h * 0.5, knob * 0.5, palette.knob);
+    let knob_color = if on { rgb(0xFFFFFF) } else { palette.knob };
+    canvas.fill_circle(x + knob * 0.5, rect.y + rect.h * 0.5, knob * 0.5, knob_color);
 }
 
 fn draw_theme_tile(

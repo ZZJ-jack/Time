@@ -653,15 +653,6 @@ impl ClockWindow {
                 .canvas
                 .fill_round_rect(card, radius * scale, alpha(card_color, vis));
 
-            if hover_amount > 0.01 && vis > 0.01 {
-                surface.canvas.fill_circle(
-                    card.x + card.w - 17.0 * scale,
-                    card.y + 17.0 * scale,
-                    3.4 * scale,
-                    alpha(rgb(0xFF5A36), hover_amount * vis * 0.92),
-                );
-            }
-
             if vis > 0.001 {
                 let text_rect = Rect::new(
                     center_x - side * 0.5,
