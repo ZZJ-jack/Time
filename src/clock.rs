@@ -13,8 +13,13 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, HHOOK, KBDLLHOOKSTRUCT, SetWindowsHookExW, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WM_SYSKEYDOWN,
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, KillTimer, LoadCursorW,
     PostMessageW, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos,
     ShowWindow, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
@@ -132,6 +137,7 @@ pub struct ClockWindow {
     hover: [f32; 3],
     mouse_tracking: bool,
     last_frame: Instant,
+    keyboard_hook: Option<HHOOK>,
 }
 
 struct ClockSurface {
@@ -184,6 +190,7 @@ impl ClockWindow {
                 hover: [0.0; 3],
                 mouse_tracking: false,
                 last_frame: Instant::now(),
+                keyboard_hook: None,
             };
             clock.update_digits_raw();
             Ok(clock)
@@ -239,6 +246,7 @@ impl ClockWindow {
             self.last_frame = Instant::now();
             self.update_digits_raw();
             self.render_at();
+            self.install_keyboard_hook();
             self.schedule_second();
         }
     }
@@ -251,6 +259,7 @@ impl ClockWindow {
         if !self.visible {
             return;
         }
+        self.remove_keyboard_hook();
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_SECOND);
             let _ = KillTimer(self.hwnd, TIMER_FRAME);
@@ -268,6 +277,7 @@ impl ClockWindow {
     }
 
     pub fn destroy(&mut self) {
+        self.remove_keyboard_hook();
         if !self.hwnd.is_invalid() {
             unsafe {
                 let _ = DestroyWindow(self.hwnd);
@@ -335,6 +345,31 @@ impl ClockWindow {
         self.mouse_tracking = false;
         if self.hovered.take().is_some() {
             self.schedule_frame();
+        }
+    }
+
+    fn install_keyboard_hook(&mut self) {
+        if self.keyboard_hook.is_some() {
+            return;
+        }
+        unsafe {
+            let module = GetModuleHandleW(None).unwrap_or_default();
+            if let Ok(hook) = SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(keyboard_hook_proc),
+                HINSTANCE(module.0),
+                0,
+            ) {
+                self.keyboard_hook = Some(hook);
+            }
+        }
+    }
+
+    fn remove_keyboard_hook(&mut self) {
+        if let Some(hook) = self.keyboard_hook.take() {
+            unsafe {
+                let _ = UnhookWindowsHookEx(hook);
+            }
         }
     }
 
@@ -456,6 +491,7 @@ impl ClockWindow {
     }
 
     fn finish_exit(&mut self) {
+        self.remove_keyboard_hook();
         crate::app::debug_log("clock.finish_exit");
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_SECOND);
@@ -867,3 +903,27 @@ unsafe extern "system" fn clock_proc(
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
+
+fn escape_modifiers_down() -> bool {
+    unsafe {
+        [0x11u16, 0x12, 0x10, 0x5B, 0x5C]
+            .into_iter()
+            .any(|key| (GetAsyncKeyState(key as i32) as u16 & 0x8000) != 0)
+    }
+}
+
+unsafe extern "system" fn keyboard_hook_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code >= 0 && (wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN) {
+        let key = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        if key.vkCode == 0x1B && !escape_modifiers_down() && crate::app::global_escape_allowed() {
+            crate::app::request_hide_clock();
+            return LRESULT(1);
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+

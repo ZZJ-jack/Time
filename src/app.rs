@@ -11,7 +11,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, KillTimer, LoadCursorW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, GetForegroundWindow, KillTimer, LoadCursorW,
     MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SetForegroundWindow, SetTimer, IDC_ARROW, MB_ICONERROR, MB_OK, WM_CLOSE, WM_DESTROY,
     WM_ENDSESSION, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
@@ -511,6 +511,23 @@ pub fn take() {
     APP.with(|slot| {
         let _ = slot.borrow_mut().take();
     });
+}
+
+pub fn global_escape_allowed() -> bool {
+    let foreground = unsafe { GetForegroundWindow() };
+    with_app(|app| {
+        if !app.clock.is_visible() {
+            return false;
+        }
+        if app.settings.as_ref().is_some_and(|window| window.hwnd == foreground) {
+            return false;
+        }
+        if app.tray_menu.as_ref().is_some_and(|window| window.hwnd == foreground) {
+            return false;
+        }
+        true
+    })
+    .unwrap_or(false)
 }
 
 pub fn request_hide_clock() {
