@@ -4,23 +4,22 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM, ERROR_ALREADY_EXISTS,
+    GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM, ERROR_ALREADY_EXISTS,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    FindWindowW, GetCursorPos, KillTimer, LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, TrackPopupMenu,
-    IDC_ARROW, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, TPM_LEFTALIGN, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN, WM_CLOSE, WM_DESTROY, WM_ENDSESSION,
-    WM_NULL, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, KillTimer, LoadCursorW,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SetForegroundWindow, SetTimer, IDC_ARROW, MB_ICONERROR, MB_OK, WM_CLOSE, WM_DESTROY,
+    WM_ENDSESSION, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::clock::ClockWindow;
 use crate::config::{resolve_dark, Config, ThemeMode};
 use crate::gfx::trim_memory;
+use crate::menu::TrayMenuWindow;
 use crate::settings::SettingsWindow;
 use crate::tray::TrayIcon;
 
@@ -34,6 +33,8 @@ pub const WM_APP_QUIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1
 pub const WM_APP_SET_THEME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 15;
 pub const WM_APP_TOGGLE_AUTOSTART: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 16;
 pub const WM_APP_REFRESH_THEME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 17;
+pub const WM_APP_CLOSE_MENU: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 18;
+pub const WM_APP_MENU_COMMAND: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 19;
 
 const HOST_CLASS: PCWSTR = w!("Time.Host");
 const TIMER_IDLE_TRIM: usize = 91;
@@ -43,10 +44,10 @@ const WM_RBUTTONUP_RAW: usize = 0x0205;
 const WM_CONTEXTMENU_RAW: usize = 0x007B;
 const NIN_SELECT_RAW: usize = 0x0400;
 const NIN_KEYSELECT_RAW: usize = 0x0401;
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 const MENU_OPEN_CLOCK: usize = 1;
 const MENU_SETTINGS: usize = 2;
 const MENU_QUIT: usize = 3;
-static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -63,6 +64,7 @@ pub struct App {
     pub host: HWND,
     pub clock: ClockWindow,
     pub settings: Option<SettingsWindow>,
+    pub tray_menu: Option<TrayMenuWindow>,
     config: Config,
     dark: bool,
     tray: TrayIcon,
@@ -110,6 +112,7 @@ impl App {
                 host,
                 clock,
                 settings: None,
+                tray_menu: None,
                 config,
                 dark,
                 tray,
@@ -129,11 +132,13 @@ impl App {
     }
 
     fn show_clock(&mut self) {
+        self.close_tray_menu(false);
         self.close_settings_internal(false);
         self.clock.show(self.dark);
     }
 
     fn open_settings(&mut self) {
+        self.close_tray_menu(false);
         if let Some(settings) = self.settings.as_mut() {
             settings.set_state(self.config.theme, self.dark, crate::startup::is_enabled());
             unsafe {
@@ -218,6 +223,7 @@ impl App {
             return;
         }
         self.quitting = true;
+        self.close_tray_menu(false);
         self.close_settings_internal(false);
         self.clock.force_hide();
         self.clock.destroy();
@@ -279,6 +285,20 @@ impl App {
                 self.refresh_system_theme();
                 true
             }
+            WM_APP_CLOSE_MENU => {
+                self.close_tray_menu(true);
+                true
+            }
+            WM_APP_MENU_COMMAND => {
+                self.close_tray_menu(false);
+                match wparam.0 {
+                    MENU_OPEN_CLOCK => self.show_clock(),
+                    MENU_SETTINGS => self.open_settings(),
+                    MENU_QUIT => self.quit(),
+                    _ => {}
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -297,49 +317,33 @@ impl App {
     }
 
     fn show_tray_menu(&mut self) {
-        unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
+        self.close_tray_menu(false);
+        match TrayMenuWindow::open(self.dark) {
+            Ok(menu) => self.tray_menu = Some(menu),
+            Err(error) => {
+                crate::app::debug_log(&format!("menu open failed: {error}"));
                 self.open_settings();
-                return;
-            };
-            let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_CLOCK, w!("打开时钟"));
-            let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("设置..."));
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("退出 Time"));
-
-            let owner = if self.clock.is_visible() {
-                self.clock.hwnd
-            } else if let Some(settings) = self.settings.as_ref() {
-                settings.hwnd
-            } else {
-                self.host
-            };
-            let _ = SetForegroundWindow(owner);
-            let mut point = POINT::default();
-            let _ = GetCursorPos(&mut point);
-            let result = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_TOPALIGN | TPM_LEFTALIGN,
-                point.x,
-                point.y,
-                0,
-                owner,
-                None,
-            );
-            let _ = DestroyMenu(menu);
-            let _ = PostMessageW(owner, WM_NULL, WPARAM(0), LPARAM(0));
-            match result.0 as usize {
-                MENU_OPEN_CLOCK => self.show_clock(),
-                MENU_SETTINGS => self.open_settings(),
-                MENU_QUIT => self.quit(),
-                _ => {}
             }
+        }
+    }
+
+    fn close_tray_menu(&mut self, trim: bool) {
+        let Some(mut menu) = self.tray_menu.take() else {
+            return;
+        };
+        menu.destroy();
+        drop(menu);
+        if trim && !self.clock.is_visible() && self.settings.is_none() {
+            trim_memory();
         }
     }
 }
 
 impl Drop for App {
     fn drop(&mut self) {
+        if self.tray_menu.is_some() {
+            self.close_tray_menu(false);
+        }
         if self.settings.is_some() {
             self.close_settings_internal(false);
         }

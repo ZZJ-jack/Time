@@ -233,6 +233,23 @@ impl Canvas {
         }
     }
 
+    pub fn stroke_circle(&self, cx: f32, cy: f32, radius: f32, width: f32, color: Color) {
+        unsafe {
+            if let Some(brush) = self.brush(color) {
+                self.target.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cx, y: cy },
+                        radiusX: radius,
+                        radiusY: radius,
+                    },
+                    &brush,
+                    width,
+                    None,
+                );
+            }
+        }
+    }
+
     pub fn line(&self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Color) {
         unsafe {
             if let Some(brush) = self.brush(color) {

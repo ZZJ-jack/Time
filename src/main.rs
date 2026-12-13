@@ -4,6 +4,7 @@ mod app;
 mod clock;
 mod config;
 mod gfx;
+mod menu;
 mod settings;
 mod startup;
 mod tray;
