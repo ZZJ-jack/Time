@@ -5,3 +5,5 @@
 /.workbuddy/
 *.pdb
 *.zip
+/docs/screenshots/
+/*.png

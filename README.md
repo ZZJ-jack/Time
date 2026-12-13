@@ -40,15 +40,7 @@ Time 是一个常驻 Windows 托盘的原生全屏时钟。
 | **单实例** | 重复启动只会唤起已有窗口，不会产生第二个托盘图标。 |
 | **无网络** | 除手动点击「检查更新」外不发起任何网络请求，不上传任何数据。 |
 
-## 预览
-
-| 浅色 | 深色 |
-| --- | --- |
-| <img src="docs/screenshots/light.png" alt="Light clock" width="480"> | <img src="docs/screenshots/dark.png" alt="Dark clock" width="480"> |
-
 ## 使用
-
-<img src="docs/screenshots/menu.png" alt="Time tray menu" width="300">
 
 1. 运行 `Time.exe`，程序驻留系统托盘。
 2. **左键**托盘图标：打开全屏时钟。
@@ -59,8 +51,6 @@ Time 是一个常驻 Windows 托盘的原生全屏时钟。
 > 托盘图标由 `Shell_NotifyIcon` 注册，不是普通窗口伪装的图标。若资源管理器重启，Time 会自动重新注册托盘图标。
 
 ## 设置
-
-<img src="docs/screenshots/settings.png" alt="Time settings" width="440">
 
 - **外观**：跟随系统、浅色、深色；即时预览、即时生效。
 - **开机自启**：默认关闭；只在用户主动开启时写注册表。从 `E:\Time` 等目录移动程序后，下一次启动会自动修正启动项路径（仅当此前已开启）。
@@ -193,7 +183,6 @@ Time/
 ├── brand/             # 品牌源文件（HTML / SVG / 导入导出）
 ├── assets/            # 最终图标、PNG
 ├── docs/brand/        # README 用品牌展示图
-├── docs/screenshots/  # 界面截图
 ├── build.ps1          # 打包 / 部署
 └── Cargo.toml
 ```
