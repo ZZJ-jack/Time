@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Time · Release</title>
+<style>
+  :root {
+    --ink: #0e0f12;
+    --paper: #f2f3f5;
+    --signal: #ff5a36;
+    --fog: #8d9097;
+    --line: rgba(242, 243, 245, .14);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 1600px;
+    height: 800px;
+    overflow: hidden;
+    background: #0c0d0f;
+    color: var(--paper);
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .sheet {
+    position: relative;
+    width: 1600px;
+    height: 800px;
+    padding: 56px 86px 40px;
+    overflow: hidden;
+    background:
+      linear-gradient(128deg, #0b0c0e 0%, #111216 45%, #14151a 62%, #0c0d10 100%);
+  }
+  .backdrop {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .dots {
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(rgba(242,243,245,.14) .7px, transparent .7px);
+    background-size: 23px 23px;
+    opacity: .22;
+    mask-image: radial-gradient(ellipse 86% 78% at 52% 44%, black 0%, transparent 80%);
+  }
+  .glow-warm {
+    position: absolute;
+    width: 860px;
+    height: 860px;
+    right: -210px;
+    top: -460px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255,90,54,.16) 0%, rgba(255,90,54,.05) 37%, transparent 68%);
+  }
+  .glow-cool {
+    position: absolute;
+    width: 920px;
+    height: 920px;
+    left: -470px;
+    bottom: -560px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(105,131,170,.14) 0%, rgba(105,131,170,.04) 40%, transparent 68%);
+  }
+  .ring-a {
+    position: absolute;
+    width: 1050px;
+    height: 1050px;
+    right: -260px;
+    top: 40px;
+    border-radius: 50%;
+    border: 1px solid rgba(242,243,245,.055);
+  }
+  .ring-b {
+    position: absolute;
+    width: 700px;
+    height: 700px;
+    right: -46px;
+    top: 218px;
+    border-radius: 50%;
+    border: 1px solid rgba(242,243,245,.04);
+  }
+  .beam {
+    position: absolute;
+    width: 1px;
+    height: 610px;
+    left: 790px;
+    top: 130px;
+    background: linear-gradient(to bottom, transparent, rgba(242,243,245,.10) 18%, rgba(242,243,245,.035) 70%, transparent);
+  }
+
+  header {
+    position: relative;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 17px;
+  }
+  .icon {
+    width: 54px;
+    height: 54px;
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 0 0 1px rgba(242,243,245,.16), 0 16px 34px rgba(0,0,0,.42);
+  }
+  .icon svg { display: block; width: 100%; height: 100%; }
+  .word {
+    display: flex;
+    align-items: baseline;
+    font-family: "Arial Black", "Segoe UI Black", sans-serif;
+    font-size: 37px;
+    line-height: 1;
+    letter-spacing: -.07em;
+    color: var(--paper);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--signal);
+    margin-left: 6px;
+    transform: translateY(-2px);
+  }
+  .platform {
+    text-align: right;
+    color: #858890;\n    font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;\n    font-size: 12px;
+    line-height: 1.8;
+    letter-spacing: .15em;
+    text-transform: uppercase;
+  }
+  .platform b {
+    display: block;
+    color: rgba(242,243,245,.87);\n    font-size: 14px;
+    font-weight: 500;
+    letter-spacing: .13em;
+  }
+
+  main {
+    position: relative;
+    z-index: 3;
+    display: grid;
+    grid-template-columns: 660px 1fr;
+    height: 570px;
+    margin-top: 52px;
+  }
+  .copy {
+    padding-top: 30px;
+  }
+  .eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    color: var(--signal);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: .19em;
+  }
+  .eyebrow::before {
+    content: "";
+    width: 34px;
+    height: 1px;
+    background: var(--signal);
+  }
+  h1 {
+    margin: 23px 0 18px;
+    font-size: 92px;
+    line-height: 1.08;
+    letter-spacing: -.06em;
+    font-weight: 700;
+    color: var(--paper);
+  }
+  h1 em {
+    font-style: normal;
+    color: var(--signal);
+  }
+  .lede {
+    margin: 0;
+    max-width: 620px;
+    color: #b8bbc2;
+    font-size: 20px;
+    line-height: 1.72;
+    letter-spacing: .01em;
+  }
+  .lede strong {
+    color: var(--paper);
+    font-weight: 500;
+  }
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 34px;
+  }
+  .tag {
+    padding: 9px 15px;
+    border: 1px solid rgba(242,243,245,.15);
+    border-radius: 9px;
+    color: #c1c4ca;
+    font-size: 13px;
+    letter-spacing: .03em;
+    background: rgba(242,243,245,.035);
+  }
+  .tag.signal {
+    border-color: rgba(255,90,54,.36);
+    color: #ff9b85;
+    background: rgba(255,90,54,.045);
+  }
+
+  .showcase {
+    position: relative;
+    padding: 4px 0 0 42px;
+  }
+  .halo {
+    position: absolute;
+    width: 760px;
+    height: 560px;
+    left: 28px;
+    top: 10px;
+    background: radial-gradient(ellipse at center, rgba(255,90,54,.075), transparent 64%);
+    filter: blur(20px);
+  }
+  .screen-wrap {
+    position: relative;
+    width: 720px;
+    height: 446px;
+    border-radius: 30px;
+    overflow: hidden;
+    background: #0a0b0d;
+    box-shadow:
+      0 56px 120px rgba(0,0,0,.62),
+      0 16px 34px rgba(0,0,0,.38),
+      0 0 0 1px rgba(242,243,245,.11),
+      0 0 90px rgba(255,90,54,.06);
+  }
+  .screen {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 33px;
+    background:
+      radial-gradient(ellipse 68% 62% at 50% 46%, #17191d 0%, #0e0f12 68%, #0a0b0d 100%);
+  }
+  .screen::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(112deg, rgba(255,255,255,.035), transparent 24%, transparent 76%, rgba(255,90,54,.025));
+    pointer-events: none;
+  }
+  .card {
+    position: relative;
+    z-index: 1;
+    width: 185px;
+    height: 185px;
+    border-radius: 30px;
+    background: #1b1d21;
+    box-shadow:
+      0 1px 0 rgba(255,255,255,.045),
+      0 18px 38px rgba(0,0,0,.25),
+      inset 0 0 0 1px rgba(255,255,255,.025);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .digits {
+    font-family: "Arial Black", "Segoe UI Black", sans-serif;
+    color: #f4f5f7;
+    font-size: 148px;
+    line-height: 1;
+    letter-spacing: -.09em;
+    transform: scaleX(.84);
+    transform-origin: center;
+  }
+  .caption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 22px;
+    padding-left: 6px;
+    color: #8b8e95;\n    font-size: 13px;
+    letter-spacing: .08em;
+  }
+  .caption span:last-child {
+    color: #666a71;
+    font-family: "Segoe UI", sans-serif;
+    font-size: 11px;
+    letter-spacing: .14em;
+  }
+
+  .footer {
+    position: absolute;
+    z-index: 3;
+    left: 86px;
+    right: 86px;
+    bottom: 33px;
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    border-top: 1px solid var(--line);
+    padding-top: 20px;
+  }
+  .fact {
+    position: relative;
+    padding-left: 16px;
+    color: #8b8e95;\n    font-size: 12px;
+    line-height: 1.55;
+    letter-spacing: .04em;
+  }
+  .fact::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 5px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: rgba(255,90,54,.78);
+  }
+  .fact b {
+    display: block;
+    color: #e6e8eb;\n    font-size: 15px;
+    font-weight: 500;
+    letter-spacing: .01em;
+    margin-bottom: 3px;
+  }
+</style>
+</head>
+<body>
+<div class="sheet">
+  <div class="backdrop">
+    <div class="glow-warm"></div>
+    <div class="glow-cool"></div>
+    <div class="dots"></div>
+    <div class="ring-a"></div>
+    <div class="ring-b"></div>
+    <div class="beam"></div>
+  </div>
+
+  <header>
+    <div class="brand">
+      <div class="icon" aria-label="Time">
+        <svg viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+          <rect width="256" height="256" rx="58" fill="#18191B"/>
+          <rect x="52" y="53" width="40" height="150" rx="13" fill="#F2F3F5"/>
+          <rect x="108" y="53" width="40" height="150" rx="13" fill="#F2F3F5"/>
+          <rect x="164" y="53" width="40" height="150" rx="13" fill="#FF5A36"/>
+        </svg>
+      </div>
+      <div class="word">Time<span class="dot"></span></div>
+    </div>
+    <div class="platform">
+      <b>Windows 10 / 11 · x64</b>
+      原生 · 轻量 · 单文件
+    </div>
+  </header>
+
+  <main>
+    <section class="copy">
+      <div class="eyebrow">原生全屏时钟</div>
+      <h1>把时间，<br>留在<em>屏幕</em>上。</h1>
+      <p class="lede">
+        三块方形数字，一个安静的全屏时钟。<br>
+        <strong>没有浏览器，没有后台服务</strong>，只有刚刚好的时间。
+      </p>
+      <div class="tags">
+        <span class="tag">Direct2D 原生渲染</span>
+        <span class="tag">常驻托盘</span>
+        <span class="tag">深浅色主题</span>
+        <span class="tag signal">一键更新</span>
+        <span class="tag">开机自启</span>
+      </div>
+    </section>
+
+    <section class="showcase">
+      <div class="halo"></div>
+      <div class="screen-wrap">
+        <div class="screen">
+          <div class="card"><span class="digits">18</span></div>
+          <div class="card"><span class="digits">09</span></div>
+          <div class="card"><span class="digits">24</span></div>
+        </div>
+      </div>
+      <div class="caption">
+        <span>左键托盘打开 · ESC 返回托盘</span>
+        <span>FULLSCREEN / TRAY</span>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="fact"><b>≈ 2 MB</b>常驻私有工作集</div>
+    <div class="fact"><b>1 Hz</b>静置刷新频率</div>
+    <div class="fact"><b>0</b>常驻后台服务</div>
+    <div class="fact"><b>方形卡片</b>时 / 分 / 秒</div>
+    <div class="fact"><b>原生托盘</b>右键即设置</div>
+    <div class="fact"><b>一键更新</b>GitHub 加速</div>
+  </footer>
+</div>
+</body>
+</html>

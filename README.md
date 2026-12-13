@@ -13,7 +13,7 @@ Windows 10 / 11 · Rust · Win32 · Direct2D · 无 WebView · 无 Electron
 [![Renderer](https://img.shields.io/badge/render-Direct2D%20%2B%20DirectWrite-FF5A36?style=flat-square)](#架构)
 [![Memory](https://img.shields.io/badge/private%20working%20set-~2--4%20MB-0EA5E9?style=flat-square)](#性能)
 
-<img src="docs/brand/time-brand.png" alt="Time visual identity" width="100%">
+<img src="docs/brand/time-brand.png" alt="Time — 把时间，留在屏幕上" width="100%">
 
 </div>
 
@@ -203,7 +203,7 @@ Time/
 - 品牌展示页：`brand/logo.html`
 - 透明图标：`brand/icon.html`
 - 透明组合标：`brand/lockup.html`
-- 已渲染资源：`docs/brand/time-brand.png`、`docs/brand/time-lockup.png`、`assets/time.png`、`assets/time.ico`
+- 已渲染资源：`docs/brand/time-brand.png`、`docs/brand/time-lockup.png`、`brand/release.html`、`assets/time.png`、`assets/time.ico`
 
 品牌色：**Ink `#18191B`** / **Paper `#F2F3F5`** / **Signal `#FF5A36`** / **Fog `#898C93`**。
 
