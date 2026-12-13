@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::Receiver;
 
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
@@ -22,6 +23,7 @@ use crate::gfx::trim_memory;
 use crate::menu::TrayMenuWindow;
 use crate::settings::SettingsWindow;
 use crate::tray::TrayIcon;
+use crate::update::{self, UpdateStatus};
 
 pub const WM_APP_TRAY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
 pub const WM_APP_ACTIVATE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
@@ -35,6 +37,8 @@ pub const WM_APP_TOGGLE_AUTOSTART: u32 = windows::Win32::UI::WindowsAndMessaging
 pub const WM_APP_REFRESH_THEME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 17;
 pub const WM_APP_CLOSE_MENU: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 18;
 pub const WM_APP_MENU_COMMAND: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 19;
+pub const WM_APP_CHECK_UPDATE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 20;
+pub const WM_APP_UPDATE_CHECKED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 21;
 
 const HOST_CLASS: PCWSTR = w!("Time.Host");
 const TIMER_IDLE_TRIM: usize = 91;
@@ -66,6 +70,8 @@ pub struct App {
     pub settings: Option<SettingsWindow>,
     pub tray_menu: Option<TrayMenuWindow>,
     config: Config,
+    update_status: UpdateStatus,
+    update_rx: Option<Receiver<UpdateStatus>>,
     dark: bool,
     tray: TrayIcon,
     taskbar_created: u32,
@@ -113,6 +119,8 @@ impl App {
                 settings: None,
                 tray_menu: None,
                 config,
+                update_status: UpdateStatus::Idle,
+                update_rx: None,
                 dark,
                 tray,
                 taskbar_created,
@@ -168,6 +176,7 @@ impl App {
             self.config.theme,
             self.dark,
             crate::startup::is_enabled(),
+            self.update_status.clone(),
         ) {
             Ok(settings) => self.settings = Some(settings),
             Err(error) => show_error(&error),
@@ -321,7 +330,48 @@ impl App {
                 }
                 true
             }
+            WM_APP_CHECK_UPDATE => {
+                match &self.update_status {
+                    UpdateStatus::Available { url, .. } => {
+                        let url = url.clone();
+                        match update::launch_installer(&url) {
+                            Ok(()) => {
+                                self.update_status = UpdateStatus::Updating;
+                                self.sync_update_ui();
+                                self.quit();
+                            }
+                            Err(error) => {
+                                self.update_status = UpdateStatus::Error(error);
+                                self.sync_update_ui();
+                            }
+                        }
+                    }
+                    UpdateStatus::Checking | UpdateStatus::Updating => {}
+                    _ => {
+                        self.update_status = UpdateStatus::Checking;
+                        self.update_rx = Some(update::start_check(self.host));
+                        self.sync_update_ui();
+                    }
+                }
+                true
+            }
+            WM_APP_UPDATE_CHECKED => {
+                if let Some(receiver) = self.update_rx.take() {
+                    if let Ok(status) = receiver.try_recv() {
+                        self.update_status = status;
+                        self.sync_update_ui();
+                    }
+                }
+                true
+            }
             _ => false,
+        }
+    }
+
+    fn sync_update_ui(&mut self) {
+        let status = self.update_status.clone();
+        if let Some(settings) = self.settings.as_mut() {
+            settings.set_update_status(status);
         }
     }
 

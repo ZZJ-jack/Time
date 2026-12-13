@@ -28,11 +28,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::ThemeMode;
+use crate::update::UpdateStatus;
 use crate::gfx::{rgb, window_dpi, Canvas, Color, Rect};
 
 pub const CLASS_NAME: windows::core::PCWSTR = w!("Time.Settings");
 pub const WINDOW_W: f32 = 440.0;
-pub const WINDOW_H: f32 = 424.0;
+pub const WINDOW_H: f32 = 508.0;
 
 const MARGIN: f32 = 28.0;
 const TILE_TOP: f32 = 110.0;
@@ -40,7 +41,8 @@ const TILE_H: f32 = 116.0;
 const TILE_GAP: f32 = 12.0;
 const ROW_TOP: f32 = 272.0;
 const ROW_H: f32 = 64.0;
-const FOOTER_Y: f32 = 356.0;
+const UPDATE_TOP: f32 = 364.0;
+const FOOTER_Y: f32 = 448.0;
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,7 @@ enum Hot {
     Close,
     Theme(usize),
     Startup,
+    Update,
     Quit,
 }
 
@@ -102,6 +105,7 @@ struct Layout {
     close: Rect,
     themes: [Rect; 3],
     startup: Rect,
+    update: Rect,
     quit: Rect,
 }
 
@@ -115,6 +119,7 @@ fn layout() -> Layout {
             Rect::new(MARGIN + (tile_w + TILE_GAP) * 2.0, TILE_TOP, tile_w, TILE_H),
         ],
         startup: Rect::new(MARGIN, ROW_TOP, WINDOW_W - MARGIN * 2.0, ROW_H),
+        update: Rect::new(MARGIN, UPDATE_TOP, WINDOW_W - MARGIN * 2.0, ROW_H),
         quit: Rect::new(MARGIN - 8.0, FOOTER_Y + 10.0, 102.0, 34.0),
     }
 }
@@ -210,6 +215,7 @@ pub struct SettingsWindow {
     dark: bool,
     autostart: bool,
     hover: Option<Hot>,
+    update_status: UpdateStatus,
     tracking_leave: bool,
     surface: Option<SettingsSurface>,
 }
@@ -220,6 +226,7 @@ impl SettingsWindow {
         mode: ThemeMode,
         dark: bool,
         autostart: bool,
+        update_status: UpdateStatus,
     ) -> Result<Self, String> {
         unsafe {
             let class = WNDCLASSEXW {
@@ -275,6 +282,7 @@ impl SettingsWindow {
                 dark,
                 autostart,
                 hover: None,
+                update_status,
                 tracking_leave: false,
                 surface: None,
             };
@@ -291,6 +299,11 @@ impl SettingsWindow {
         if theme_changed {
             apply_dwm(self.hwnd, dark);
         }
+        self.render();
+    }
+
+    pub fn set_update_status(&mut self, status: UpdateStatus) {
+        self.update_status = status;
         self.render();
     }
 
@@ -425,6 +438,64 @@ impl SettingsWindow {
             &palette,
         );
 
+        surface.canvas.draw_text(
+            "更新",
+            &surface.section,
+            Rect::new(MARGIN, 340.0, 120.0, 22.0),
+            palette.muted,
+        );
+
+        let update_row = layout.update;
+        if hover == Some(Hot::Update) {
+            surface.canvas.fill_round_rect(
+                Rect::new(update_row.x, update_row.y, update_row.w, update_row.h),
+                14.0,
+                palette.hover,
+            );
+        }
+        surface.canvas.stroke_round_rect(
+            Rect::new(
+                update_row.x + 0.5,
+                update_row.y + 0.5,
+                update_row.w - 1.0,
+                update_row.h - 1.0,
+            ),
+            14.0,
+            1.0,
+            palette.border,
+        );
+        surface.canvas.draw_text(
+            "软件更新",
+            &surface.row_title,
+            Rect::new(update_row.x + 18.0, update_row.y + 11.0, 180.0, 22.0),
+            palette.text,
+        );
+        surface.canvas.draw_text(
+            &self.update_status.subtitle(),
+            &surface.row_sub,
+            Rect::new(update_row.x + 18.0, update_row.y + 34.0, 250.0, 20.0),
+            palette.muted,
+        );
+        let button = Rect::new(
+            update_row.x + update_row.w - 18.0 - 100.0,
+            update_row.y + 17.0,
+            100.0,
+            30.0,
+        );
+        let busy = self.update_status.busy();
+        let button_bg = if busy {
+            palette.divider
+        } else {
+            palette.accent
+        };
+        surface.canvas.fill_round_rect(button, 9.0, button_bg);
+        surface.canvas.draw_text(
+            self.update_status.button(),
+            &surface.option,
+            button,
+            if busy { palette.muted } else { palette.background },
+        );
+
         surface.canvas.fill_rect(
             Rect::new(MARGIN, FOOTER_Y, WINDOW_W - MARGIN * 2.0, 1.0),
             palette.divider,
@@ -462,6 +533,9 @@ impl SettingsWindow {
         }
         if layout.startup.contains(x, y) {
             return Some(Hot::Startup);
+        }
+        if layout.update.contains(x, y) {
+            return Some(Hot::Update);
         }
         if layout.quit.contains(x, y) {
             return Some(Hot::Quit);
@@ -743,6 +817,9 @@ unsafe extern "system" fn settings_proc(
                         }
                         Some(Hot::Startup) => {
                             action = Some((crate::app::WM_APP_TOGGLE_AUTOSTART, 0))
+                        }
+                        Some(Hot::Update) => {
+                            action = Some((crate::app::WM_APP_CHECK_UPDATE, 0))
                         }
                         Some(Hot::Quit) => action = Some((crate::app::WM_APP_QUIT, 0)),
                         None => drag = dy < 86.0,

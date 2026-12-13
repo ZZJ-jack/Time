@@ -1,0 +1,222 @@
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+use crate::app::WM_APP_UPDATE_CHECKED;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const REPO: &str = "ZZJ-jack/Time";
+const ASSET_NAME: &str = "Time.exe";
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Clone, Debug)]
+pub enum UpdateStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    Available { latest: String, url: String },
+    Error(String),
+    Updating,
+}
+
+impl UpdateStatus {
+    pub fn subtitle(&self) -> String {
+        match self {
+            Self::Idle => format!("当前版本 v{CURRENT_VERSION}"),
+            Self::Checking => "正在检查 GitHub 最新版本...".to_string(),
+            Self::UpToDate => format!("当前 v{CURRENT_VERSION} 已是最新版本"),
+            Self::Available { latest, .. } => format!("发现新版本 v{latest}"),
+            Self::Error(error) => format!("检查失败：{error}"),
+            Self::Updating => "正在下载并重启，请稍候...".to_string(),
+        }
+    }
+
+    pub fn button(&self) -> &'static str {
+        match self {
+            Self::Idle => "检查更新",
+            Self::Checking => "检查中...",
+            Self::UpToDate => "检查更新",
+            Self::Available { .. } => "一键更新",
+            Self::Error(_) => "重试",
+            Self::Updating => "更新中...",
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Checking | Self::Updating)
+    }
+}
+
+pub fn start_check(host: HWND) -> Receiver<UpdateStatus> {
+    let (sender, receiver) = mpsc::channel();
+    let host_raw = host.0 as isize;
+    std::thread::spawn(move || {
+        let status = check_blocking();
+        let _ = sender.send(status);
+        let host = HWND(host_raw as *mut core::ffi::c_void);
+        unsafe {
+            let _ = PostMessageW(host, WM_APP_UPDATE_CHECKED, WPARAM(0), LPARAM(0));
+        }
+    });
+    receiver
+}
+
+fn check_blocking() -> UpdateStatus {
+    let script = format!(
+        "$ProgressPreference='SilentlyContinue'; \
+         [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
+         $r=Invoke-RestMethod -TimeoutSec 20 \
+           -Headers @{{'User-Agent'='Time-Updater';'Accept'='application/vnd.github+json'}} \
+           -Uri 'https://api.github.com/repos/{REPO}/releases/latest'; \
+         $a=@($r.assets) | Where-Object {{ $_.name -eq '{ASSET_NAME}' }} | Select-Object -First 1; \
+         if(-not $a){{$a=@($r.assets) | Where-Object {{ $_.name -like '*.exe' }} | Select-Object -First 1}}; \
+         [pscustomobject]@{{version=$r.tag_name;url=$a.browser_download_url}} | ConvertTo-Json -Compress"
+    );
+
+    let output = match Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) => return UpdateStatus::Error(format!("无法启动 PowerShell：{error}")),
+    };
+    if !output.status.success() {
+        return UpdateStatus::Error("无法访问 GitHub Releases".to_string());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let Some(tag) = json_string(&text, "version") else {
+        return UpdateStatus::Error("发布页没有可识别的版本".to_string());
+    };
+    let Some(url) = json_string(&text, "url") else {
+        return UpdateStatus::Error("发布页没有可用的安装包".to_string());
+    };
+    if url.is_empty() || !url.starts_with("https://github.com/") {
+        return UpdateStatus::Error("安装包地址无效".to_string());
+    }
+    let latest = tag.trim().trim_start_matches('v').to_string();
+    if is_newer(&latest, CURRENT_VERSION) {
+        UpdateStatus::Available { latest, url }
+    } else {
+        UpdateStatus::UpToDate
+    }
+}
+
+fn json_string(source: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let at = source.find(&needle)?;
+    let rest = &source[at + needle.len()..];
+    let colon = rest.find(':')?;
+    let rest = &rest[colon + 1..];
+    let start = rest.find('"')? + 1;
+    let rest = &rest[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].replace("\\/", "/"))
+}
+
+fn version_parts(value: &str) -> Vec<u64> {
+    value
+        .split('.')
+        .map(|part| {
+            part.chars()
+                .take_while(|character| character.is_ascii_digit())
+                .collect::<String>()
+                .parse()
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
+fn is_newer(latest: &str, current: &str) -> bool {
+    let mut latest = version_parts(latest);
+    let mut current = version_parts(current);
+    let length = latest.len().max(current.len());
+    latest.resize(length, 0);
+    current.resize(length, 0);
+    latest > current
+}
+
+/// Hand the download/replace/restart to a hidden PowerShell helper. The app exits
+/// immediately after this returns so the executable can be replaced.
+pub fn launch_installer(url: &str) -> Result<(), String> {
+    let target = std::env::current_exe().map_err(|error| format!("无法定位当前程序：{error}"))?;
+    let target = target.to_string_lossy().to_string();
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
+         $target='{}'; $url='{}'; \
+         $dir=Split-Path -Parent $target; \
+         $pending=Join-Path $dir ('.time-update-' + [guid]::NewGuid().ToString('N') + '.tmp'); \
+         Invoke-WebRequest -UseBasicParsing -TimeoutSec 900 -Uri $url -OutFile $pending; \
+         for($i=0;$i -lt 120;$i++){{ try {{ Move-Item -LiteralPath $pending -Destination $target -Force -ErrorAction Stop; break }} catch {{ Start-Sleep -Milliseconds 500 }} }}; \
+         if(Test-Path -LiteralPath $pending){{ exit 1 }}; \
+         Start-Process -FilePath $target -WorkingDirectory $dir",
+        ps_literal(&target),
+        ps_literal(url)
+    );
+    let encoded = base64_utf16le(&script);
+    Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("无法启动更新程序：{error}"))?;
+    Ok(())
+}
+
+fn ps_literal(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+fn base64_utf16le(value: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(value.len() * 2 + 2);
+    for unit in value.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let bits = (b0 << 16) | (b1 << 8) | b2;
+        encoded.push(TABLE[((bits >> 18) & 0x3F) as usize] as char);
+        encoded.push(TABLE[((bits >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            encoded.push(TABLE[((bits >> 6) & 0x3F) as usize] as char);
+        } else {
+            encoded.push('=');
+        }
+        if chunk.len() > 2 {
+            encoded.push(TABLE[(bits & 0x3F) as usize] as char);
+        } else {
+            encoded.push('=');
+        }
+    }
+    encoded
+}
