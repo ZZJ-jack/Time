@@ -98,7 +98,7 @@ if ($Deploy) {
     Write-Host "Deployed" -ForegroundColor Green
     Write-Host "  folder : $DeployPath"
     Write-Host "  exe    : $(Join-Path $DeployPath 'Time.exe')"
-    Write-Host "  开机自启默认关闭；在托盘右键 -> 设置 中开启。" -ForegroundColor DarkGray
+    Write-Host "  开机自启默认关闭；在托盘右键菜单 -> 设置 中开启。" -ForegroundColor DarkGray
 
     if ($Launch) {
         Write-Host "==> 启动 Time（驻留托盘）" -ForegroundColor Cyan
